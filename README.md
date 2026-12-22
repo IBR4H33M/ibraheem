@@ -57,9 +57,19 @@ Because Vercel serverless functions focus on the Node.js/React stack and Python 
   4. Set `GRADE_PREDICT_FLASK_URL` in the Vercel/Express environment variables to the PythonAnywhere web app URL (e.g. `https://<username>.pythonanywhere.com`).
 
 ### 2. Sentiment Analysis of Product Reviews (`ml-service-ProductReview/`)
-- **Route**: `/techspace/Sentiment-Analysis-of-Product-Reviews` → `/api/product-review/predict`
-- **Models**: Four classifiers — **Logistic Regression** (`model_lr.pkl`), **SVM** (`model_svm.pkl`), **Naive Bayes** (`model_nb.pkl`), and **Ridge Classifier** (`model_ridge.pkl`) — paired with a TF-IDF vectorizer (`vectorizer.pkl`).
-- **Behavior**: Cleans the review text, extracts TF-IDF and lexical features (character count, word count, average word length, exclamation/question counts), runs all four models, and returns individual sentiments (`Positive`/`Negative`), a majority-vote result, a confidence percentage, and preprocessing/model timings.
+- **Route**: `/techspace/Sentiment-Analysis-of-Product-Reviews` → `/api/product-review/predict` (health check: `GET /api/product-review/health` → `GET /sentiment/health`)
+- **Runtime & Stack**: Python `3.12.7` (`.python-version`), `flask==3.0.0`, `flask-cors==4.0.0`, `scikit-learn==1.7.1`, `pandas==2.2.3`, `numpy==2.2.6`, `scipy==1.14.1`, `gunicorn==23.0.0` (`requirements.txt`).
+- **Dataset & Training (`train_and_save.py`)**: Trained on fastText-formatted product review data (`test.ft.txt`, `__label__1` Negative / `__label__2` Positive) using a stratified 80/20 split (`random_state=42`).
+  - Cleans text (lowercase, strips URLs/HTML tags and punctuation except apostrophes), extracts TF-IDF n-grams (`ngram_range=(1, 2)`, `min_df=2`, `max_df=0.95`, `stop_words='english'`) combined via `scipy.sparse.hstack` with 5 lexical features (`char_count`, `word_count`, `avg_word_length`, `exclamation_count`, `question_count`).
+  - Trains **Logistic Regression** (`max_iter=1000`), **SVM (`LinearSVC`)** (`max_iter=2000`), **Multinomial Naive Bayes**, and **Ridge Classifier**, and exports `vectorizer.pkl`, `model_lr.pkl`, `model_svm.pkl`, `model_nb.pkl`, and `model_ridge.pkl`.
+- **Inference (`app.py`)**:
+  - `POST /sentiment/predict`: Validates non-empty `text` (min length `3`), runs TF-IDF + lexical preprocessing, predicts with all four models, computes the majority-vote sentiment (`Positive`/`Negative`) and confidence percentage, and returns `predictions`, `majority`, `confidence`, and `timing` (`preprocessing_ms`, per-model `model_ms`, `total_ms`).
+  - `GET /sentiment/health`: Returns `{"status": "healthy", "service": "sentiment"}`.
+- **PythonAnywhere Deployment Steps**:
+  1. Upload `ml-service-ProductReview/` (including `app.py`, `requirements.txt`, `vectorizer.pkl`, and the four `model_*.pkl` files) to PythonAnywhere.
+  2. Create a Python `3.12.7` virtual environment and run `pip install -r requirements.txt`.
+  3. Point the PythonAnywhere **WSGI configuration file** to `ml-service-ProductReview` and import `from app import app as application`.
+  4. Set `PRODUCT_REVIEW_FLASK_URL` in the Vercel/Express environment variables to the PythonAnywhere web app URL (e.g. `https://<username>.pythonanywhere.com`).
 
 ---
 
