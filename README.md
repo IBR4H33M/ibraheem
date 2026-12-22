@@ -37,13 +37,24 @@ The frontend and Express backend are configured for deployment on **Vercel** (`v
 Because Vercel serverless functions focus on the Node.js/React stack and Python ML libraries (`scikit-learn`, `pandas`, `numpy`, `scipy`) exceed typical serverless bundle constraints, the two ML projects are separated into independent **Flask** microservices (`ml-service-GradePredict` and `ml-service-ProductReview`) and hosted on **PythonAnywhere**.
 
 1. **Frontend → Express Proxy**: The React pages send prediction and health-check requests to the Express backend (`/api/student-performance/*` and `/api/product-review/*`).
-2. **Express → PythonAnywhere**: The Express routes (`server/routes/studentPerformance.js` and `server/routes/productReview.js`) forward requests via `axios` to the deployed PythonAnywhere URLs configured in `GRADE_PREDICT_FLASK_URL` and `PRODUCT_REVIEW_FLASK_URL` (falling back to `http://localhost:5001` and `http://localhost:5002` in local development).
-3. **Flask Inference**: Each PythonAnywhere WSGI Flask app loads its pre-trained `.pkl` models once at startup, preprocesses incoming JSON payloads, runs inference, and returns predictions along with per-model timing metrics.
+2. **Express → PythonAnywhere**: The Express routes (`server/routes/studentPerformance.js` and `server/routes/productReview.js`) forward requests via `axios` (with a `120s` timeout for predictions and `5s` for health checks) to the deployed PythonAnywhere URLs configured in `GRADE_PREDICT_FLASK_URL` and `PRODUCT_REVIEW_FLASK_URL` (falling back to `http://localhost:5001` and `http://localhost:5002` in local development).
+3. **PythonAnywhere WSGI Hosting**: Each service exposes a `Flask` `app` instance with `CORS(app)` enabled so PythonAnywhere's WSGI configuration can import it directly (e.g., `from app import app as application`) inside a Python `3.12.7` virtualenv built from `requirements.txt`. Pre-trained `.pkl` artifacts are loaded once at worker startup, so incoming JSON requests are preprocessed and scored with low latency.
 
 ### 1. Student Performance Predictor (`ml-service-GradePredict/`)
-- **Route**: `/techspace/StudentPerformancePredictor` → `/api/student-performance/predict`
-- **Models**: **Linear Regression** (`model_lr.pkl`) and **K-Nearest Neighbors** (`model_knn.pkl`) with a pre-fitted `StandardScaler` (`scaler.pkl`).
-- **Behavior**: Accepts 11 student/behavioral inputs (age, gender, course, study hours, class attendance, internet access, sleep hours, sleep quality, study method, facility rating, exam difficulty), encodes and scales them, and returns each model's predicted score (0–100), their average, a letter grade (`A`–`F`), and inference time in milliseconds.
+- **Route**: `/techspace/StudentPerformancePredictor` → `/api/student-performance/predict` (health check: `GET /api/student-performance/health` → `GET /health`)
+- **Runtime & Stack**: Python `3.12.7` (`.python-version`), `flask==3.0.0`, `flask-cors==4.0.0`, `scikit-learn==1.7.1`, `pandas==2.2.3`, `numpy==2.2.6`, `gunicorn==23.0.0` (`requirements.txt`).
+- **Dataset & Training**: Trained on `Exam_Score_Prediction.csv` (20,000 student records, 80/20 train-test split).
+  - `train_and_save.py` (active production pipeline): Drops `student_id`, label-encodes `gender`, `internet_access`, `sleep_quality`, `facility_rating`, and `exam_difficulty`, one-hot encodes `course` and `study_method`, scales features with `StandardScaler`, trains **Linear Regression** and **K-Nearest Neighbors** (`n_neighbors=5`), and exports `model_lr.pkl`, `model_knn.pkl`, `scaler.pkl`, and `model_columns.pkl`.
+  - `train_regression.py` (experimental pipeline): Uses a `ColumnTransformer` (`StandardScaler` + `OneHotEncoder`) to evaluate KNN (`n_neighbors=7`), Linear Regression, and Random Forest (`n_estimators=250`).
+- **Inference (`app.py`)**:
+  - `POST /predict`: Validates all 11 required fields (`age`, `gender`, `course`, `study_hours`, `class_attendance`, `internet_access`, `sleep_hours`, `sleep_quality`, `study_method`, `facility_rating`, `exam_difficulty`), aligns columns to `model_columns.pkl`, scales with `scaler.pkl`, and clamps both model outputs to `[0.0, 100.0]`.
+  - Returns `linear_regression`, `knn`, and their `average`, a letter grade (`A` ≥ 85, `B` ≥ 70, `C` ≥ 55, `D` ≥ 40, `E` ≥ 25, `F` < 25), and per-model timing (`knn_ms`, `linear_ms`, `total_ms`).
+  - `GET /health`: Returns `{"status": "healthy", "models": "loaded"}`.
+- **PythonAnywhere Deployment Steps**:
+  1. Upload `ml-service-GradePredict/` (including `app.py`, `requirements.txt`, and the four `.pkl` files) to PythonAnywhere.
+  2. Create a Python `3.12.7` virtual environment and run `pip install -r requirements.txt`.
+  3. Point the PythonAnywhere **WSGI configuration file** to `ml-service-GradePredict` and import `from app import app as application`.
+  4. Set `GRADE_PREDICT_FLASK_URL` in the Vercel/Express environment variables to the PythonAnywhere web app URL (e.g. `https://<username>.pythonanywhere.com`).
 
 ### 2. Sentiment Analysis of Product Reviews (`ml-service-ProductReview/`)
 - **Route**: `/techspace/Sentiment-Analysis-of-Product-Reviews` → `/api/product-review/predict`
